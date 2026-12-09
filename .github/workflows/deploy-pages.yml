@@ -7,6 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
+  actions: read
   contents: read
   pages: write
   id-token: write
@@ -29,7 +30,34 @@ jobs:
       - name: Upload site
         uses: actions/upload-pages-artifact@v3
         with:
+          name: github-pages-${{ github.run_id }}-${{ github.run_attempt }}
           path: output
+      - name: Wait for uploaded artifact to become available
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PAGES_ARTIFACT_NAME: github-pages-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          node <<'NODE'
+          (async () => {
+            const url = `${process.env.GITHUB_API_URL}/repos/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}/artifacts?per_page=100`;
+            for (let attempt = 1; attempt <= 12; attempt++) {
+              const response = await fetch(url, { headers: {
+                Authorization: `Bearer ${process.env.GH_TOKEN}`,
+                Accept: 'application/vnd.github+json'
+              }});
+              if (!response.ok) throw new Error(`Artifact lookup failed: HTTP ${response.status}`);
+              const { artifacts = [] } = await response.json();
+              if (artifacts.some(artifact => artifact.name === process.env.PAGES_ARTIFACT_NAME && !artifact.expired)) {
+                console.log('Pages artifact is available for deployment.');
+                return;
+              }
+              await new Promise(resolve => setTimeout(resolve, 5000));
+            }
+            throw new Error('Pages artifact did not become available within one minute.');
+          })().catch(error => { console.error(error.message); process.exitCode = 1; });
+          NODE
       - name: Deploy
         id: deployment
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: github-pages-${{ github.run_id }}-${{ github.run_attempt }}
